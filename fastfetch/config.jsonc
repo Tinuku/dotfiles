@@ -32,6 +32,7 @@
     "break",
     { "type": "command", "key": "agents", "text": "${DOTFILES:-$HOME/dotfiles}/bin/organism --agents --color" },
     { "type": "command", "key": "muscle", "text": "${DOTFILES:-$HOME/dotfiles}/bin/organism --muscle --color" },
+    { "type": "command", "key": "devices", "text": "${DOTFILES:-$HOME/dotfiles}/bin/organism --devices --color" },
     { "type": "command", "key": "containers", "text": "${DOTFILES:-$HOME/dotfiles}/bin/organism --containers --color" },
     { "type": "command", "key": "system", "text": "${DOTFILES:-$HOME/dotfiles}/bin/organism --system --color" },
     "break",

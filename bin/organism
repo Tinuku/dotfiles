@@ -2,11 +2,14 @@
 # organism: vital signs of this machine and the agents living on it.
 #   organism               full panel
 #   organism ping          send the panel to your Telegram (through ~/agent/notify.py)
+#   organism check         immune system: message Telegram when something breaks or recovers
+#                          (runs every 5 min via organism-immune.timer; --dry prints instead, --test sends a test)
 #   organism --tmux        compact status for the tmux bar
-#   organism --agents | --muscle | --containers | --system   one line each (the login splash uses these)
+#   organism --agents | --muscle | --devices | --containers | --system   one line each (the login splash uses these)
 #   add --color to force colours when piping
 # Agents are the systemd *user* services and timers in ~/.config/systemd/user:
 # every new agent you add there shows up here automatically.
+# Your other machines (laptops, a Pi...): list them in ~/.config/dotfiles/devices.
 set -uo pipefail
 
 MODE=plain
@@ -121,6 +124,55 @@ muscle() {
   fi
 }
 
+# ── devices: your other machines, listed in ~/.config/dotfiles/devices ─
+# One line each: name  address  what-to-check (ssh rdp web https smb ollama or a port; none = ping).
+# Online = any of them answers. All devices are probed at once, so this costs ~0.4 s at worst.
+DEVICES_FILE="${ORGANISM_DEVICES:-${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/devices}"
+declare -A PORT_OF=([ssh]=22 [rdp]=3389 [web]=80 [https]=443 [smb]=445 [ollama]=11434)
+declare -A LABEL_OF=([22]=ssh [3389]="remote desktop" [80]=web [443]=https [445]="file sharing" [11434]=ollama)
+DV_ALL=0 DV_LINES=() DV_SHORT=()
+devices() {
+  [[ -r $DEVICES_FILE ]] || return 0
+  local tmp name addr checks c ports n=0 i up got pids=() names=() addrs=() plist=()
+  tmp=$(mktemp -d) || return 0
+  while read -r name addr checks; do
+    [[ -z $name || $name == \#* || -z $addr ]] && continue
+    ports=""
+    for c in $checks; do
+      if [[ $c =~ ^[0-9]+$ ]]; then ports+="$c "; elif [[ -n ${PORT_OF[$c]:-} ]]; then ports+="${PORT_OF[$c]} "; fi
+    done
+    names+=("$name") addrs+=("$addr") plist+=("$ports")
+    if [[ -z $ports ]]; then
+      { timeout 0.6 ping -c1 -W1 -q "$addr" >/dev/null 2>&1 && : >"$tmp/$n.ping"; } </dev/null & pids+=($!)
+    else
+      for c in $ports; do
+        { timeout 0.4 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$addr" "$c" 2>/dev/null && : >"$tmp/$n.$c"; } </dev/null & pids+=($!)
+      done
+    fi
+    n=$((n + 1))
+  done <"$DEVICES_FILE"
+  ((${#pids[@]})) && wait "${pids[@]}"
+  DV_ALL=$n
+  for ((i = 0; i < n; i++)); do
+    up=0 got=""
+    if [[ -z ${plist[i]} ]]; then
+      [[ -e $tmp/$i.ping ]] && up=1
+    else
+      for c in ${plist[i]}; do
+        [[ -e $tmp/$i.$c ]] && { up=1; got+="${got:+, }${LABEL_OF[$c]:-port $c}"; }
+      done
+    fi
+    if ((up)); then
+      DV_LINES+=("$(dot green) $(printf '%-16s' "${names[i]}") online $(paint dim ·) ${addrs[i]}${got:+ $(paint dim ·) $got}")
+      DV_SHORT+=("$(dot green) ${names[i]} online${got:+ · $got}")
+    else
+      DV_LINES+=("$(dot dim) $(printf '%-16s' "${names[i]}") $(paint dim "offline · ${addrs[i]}")")
+      DV_SHORT+=("$(dot dim) ${names[i]} $(paint dim offline)")
+    fi
+  done
+  rm -rf "$tmp"
+}
+
 # ── system: updates, reboot, failed units ────────────────────────────
 system() {
   local f=/var/lib/update-notifier/updates-available n=0 s=0 parts=() col=green failed
@@ -139,6 +191,101 @@ system() {
 
 join() { local IFS=$1; shift; sed "s/$IFS/  /g" <<<"$*"; }
 
+# ── immune system ────────────────────────────────────────────────────
+# Each run lists current problems, compares them with the last run and sends ONE Telegram
+# message with what is new (after 2 runs in a row, so blips don't page you) and what recovered.
+NOTIFY="${ORGANISM_NOTIFY:-$HOME/agent/notify.py}"
+check() {
+  local mode=${1:-send} sdir="${XDG_STATE_HOME:-$HOME/.local/state}/organism"
+  local sfile="$sdir/immune.tsv" host k c a m
+  host=$(hostname); mkdir -p "$sdir"
+  if [[ $mode == --test ]]; then
+    "$NOTIFY" "🧪 $host immune system: test alert. If you can read this, alerts reach you." && echo "test sent"
+    return
+  fi
+  declare -A NOW=() PC=() PA=() PM=()
+
+  # agents: enabled user services must run; a timer's last run must have succeeded
+  local d="$HOME/.config/systemd/user" f unit base kind st res
+  shopt -s nullglob
+  for f in "$d"/*.service "$d"/*.timer; do
+    unit=${f##*/} base=${unit%.*} kind=${unit##*.}
+    [[ $kind == service && -e $d/$base.timer ]] && continue
+    [[ $(systemctl --user is-enabled "$unit" 2>/dev/null) == enabled ]] || continue
+    st=$(systemctl --user show "$unit" -p ActiveState --value 2>/dev/null)
+    if [[ $kind == service ]]; then
+      [[ $st == active ]] || NOW[agent:$base]="agent $base is down ($st)"
+    else
+      [[ $st == active ]] || NOW[agent:$base]="timer $base stopped ($st)"
+      res=$(systemctl --user show "$base.service" -p Result --value 2>/dev/null)
+      [[ -z $res || $res == success ]] || NOW[run:$base]="agent $base: last run failed ($res)"
+    fi
+  done
+
+  # containers: unhealthy, restarting, or stopped with an error code
+  local name state status code
+  while IFS=$'\t' read -r name state status; do
+    [[ -n $name ]] || continue
+    case $state in
+      running)    [[ $status == *unhealthy* ]] && NOW[ctr:$name]="container $name is unhealthy" ;;
+      restarting) NOW[ctr:$name]="container $name keeps restarting" ;;
+      dead)       NOW[ctr:$name]="container $name is dead" ;;
+      exited)     code=${status#*(}; code=${code%%)*}
+                  [[ $code == 0 ]] || NOW[ctr:$name]="container $name crashed (exit code $code)" ;;
+    esac
+  done < <(timeout 5 docker ps -a --format '{{.Names}}\t{{.State}}\t{{.Status}}' 2>/dev/null)
+
+  # body: disk, heat, memory
+  local pct t avail
+  pct=$(df -P / | awk 'NR==2 {gsub("%", "", $5); print $5}')
+  ((pct >= 90)) && NOW[disk]="disk / is ${pct}% full"
+  t=$(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1)
+  [[ -n $t ]] && ((t / 1000 >= 85)) && NOW[temp]="CPU is running hot: $((t / 1000))°C"
+  avail=$(awk '/^MemTotal/ {t=$2} /^MemAvailable/ {a=$2} END {printf "%d", a * 100 / t}' /proc/meminfo)
+  ((avail < 5)) && NOW[ram]="RAM almost full (${avail}% free)"
+
+  # system: pending reboot, failed system services
+  [[ -e /run/reboot-required ]] && NOW[reboot]="reboot needed to finish updates"
+  local failed; failed=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | paste -sd' ')
+  [[ -n $failed ]] && NOW[sysfail]="failed system services: $failed"
+
+  # compare with the last run
+  if [[ -f $sfile ]]; then
+    while IFS=$'\t' read -r k c a m; do [[ -n $k ]] && PC[$k]=$c PA[$k]=$a PM[$k]=$m; done <"$sfile"
+  fi
+  local alerts=() fixed=() lines=()
+  for k in "${!NOW[@]}"; do
+    c=$((${PC[$k]:-0} + 1)); a=${PA[$k]:-0}
+    ((c >= 2 && a == 0)) && alerts+=("$k")
+    lines+=("$k"$'\t'"$c"$'\t'"$a"$'\t'"${NOW[$k]}")
+  done
+  for k in "${!PC[@]}"; do
+    [[ -z ${NOW[$k]+x} && ${PA[$k]} == 1 ]] && fixed+=("$k")
+  done
+
+  local msg="" sent=0
+  for k in "${alerts[@]}"; do msg+="🔴 ${NOW[$k]}"$'\n'; done
+  for k in "${fixed[@]}"; do msg+="🟢 fixed: ${PM[$k]}"$'\n'; done
+  if [[ -n $msg ]]; then
+    msg="$host · organism"$'\n'"$msg"
+    if [[ $mode == --dry ]]; then printf '%s' "$msg"; sent=0
+    elif [[ -x $NOTIFY ]] && timeout 30 "$NOTIFY" "$msg" >/dev/null 2>&1; then sent=1
+    else echo "immune: could not send the alert, will retry next run" >&2; fi
+  fi
+
+  # save: alerted flags only flip when the message really went out
+  {
+    for l in "${lines[@]}"; do
+      IFS=$'\t' read -r k c a m <<<"$l"
+      ((sent)) && [[ " ${alerts[*]} " == *" $k "* ]] && a=1
+      printf '%s\t%s\t%s\t%s\n' "$k" "$c" "$a" "$m"
+    done
+    ((sent)) || for k in "${fixed[@]}"; do printf '%s\t0\t1\t%s\n' "$k" "${PM[$k]}"; done
+  } >"$sfile.tmp" && mv "$sfile.tmp" "$sfile"
+
+  echo "immune: ${#NOW[@]} problem(s) now, ${#alerts[@]} new alert(s), ${#fixed[@]} recovered$( ((sent)) && echo ', message sent')"
+}
+
 case ${1:-} in
   --agents)
     agents
@@ -146,6 +293,10 @@ case ${1:-} in
     ((AG_ALL)) && join $'\x1f' "${AG_SHORT[@]}" || echo "none yet"; exit 0 ;;
   --containers) containers; ((${#CT_SHORT[@]})) && join $'\x1f' "${CT_SHORT[@]}" || echo "none"; exit 0 ;;
   --muscle)     MUSCLE=""; muscle; [[ -n $MUSCLE ]] && echo "$MUSCLE" || echo "not linked"; exit 0 ;;
+  --devices)
+    devices
+    if ((DV_ALL > 1)); then for i in "${!DV_SHORT[@]}"; do DV_SHORT[i]=${DV_SHORT[i]%% · *}; done; fi
+    ((DV_ALL)) && join $'\x1f' "${DV_SHORT[@]}" || echo "none yet: list them in ~/.config/dotfiles/devices"; exit 0 ;;
   --system)     system; echo "$SYSTEM"; exit 0 ;;
   --tmux)
     agents; containers
@@ -158,8 +309,9 @@ case ${1:-} in
     [[ -n $t ]] && out+="$(paint dim "$((t / 1000))°C") "
     printf '%s' "$out"; exit 0 ;;
   ping)
-    "$0" | "$HOME/agent/notify.py" && echo "Sent to Telegram."; exit $? ;;
-  -h|--help) sed -n '2,9p' "$0" | cut -c3-; exit 0 ;;
+    "$0" | "$NOTIFY" && echo "Sent to Telegram."; exit $? ;;
+  check) check "${2:-}"; exit 0 ;;
+  -h|--help) sed -n '2,12p' "$0" | cut -c3-; exit 0 ;;
 esac
 
 # ── full panel ───────────────────────────────────────────────────────
@@ -176,7 +328,7 @@ read -r ds du < <(df -P -B1 / | awk 'NR==2{print $2, $3}')
 dp=$((du * 100 / ds))
 ip4=$(ip -4 -o route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<NF;i++) if ($i=="src") print $(i+1)}')
 
-agents; containers; MUSCLE=""; muscle; system
+agents; containers; MUSCLE=""; muscle; devices; system
 
 K() { paint cyan "$(printf '%-11s' "$1")"; }
 host=$(hostname)
@@ -201,4 +353,7 @@ fi
 ssh=red; { systemctl is-active -q ssh.socket || systemctl is-active -q ssh.service; } 2>/dev/null && ssh=green
 fw=red; grep -qs '^ENABLED=yes' /etc/ufw/ufw.conf && fw=green
 printf '  %s %s\n' "$(K network)" "${ip4:-offline} $(paint dim ·) ssh $(dot $ssh) $(paint dim ·) firewall $(dot $fw)"
+if ((DV_ALL)); then
+  first=1; for l in "${DV_LINES[@]}"; do printf '  %s %s\n' "$( ((first)) && K devices || printf '%-11s' '')" "$l"; first=0; done
+fi
 printf '  %s %s\n\n' "$(K system)" "$SYSTEM"

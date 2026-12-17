@@ -17,11 +17,20 @@ git clone <this repo> ~/dotfiles && ~/dotfiles/install.sh
 - **The bare console, upgraded:** crisp Terminus font (`font`), six colour themes (`theme`), and a
   prompt that only uses glyphs the console font can actually draw.
 - **`organism`:** a vitals panel for the machine and the agents that live on it (systemd user
-  services and timers), the Ollama box it borrows GPU from, Docker containers, updates.
+  services and timers), the Ollama box it borrows GPU from, your other machines on the network
+  (listed in `~/.config/dotfiles/devices`), Docker containers, updates.
   Also in the tmux status bar and the login splash. `organism ping` sends it to Telegram.
+- **An immune system:** `organism check` messages you on Telegram when something breaks or recovers: an agent dies, a container crashes or turns
+  unhealthy, the disk fills up, the CPU overheats, a reboot is due. A problem must show up twice in
+  a row before it alerts, and each change is sent once, so it stays quiet until something happens.
 - **`glass`:** a GPU terminal (cage + foot) straight on the bare metal, no desktop:
   JetBrains Mono Nerd Font, 24-bit colour, emoji, images.
-- **`cc`:** Claude Code in a tmux session that survives disconnects.
+- **`cc`:** Claude Code in a tmux session that survives disconnects. `claude/notify-hook.sh` is a
+  Claude Code hook that pings your phone on Telegram when Claude finishes or needs your OK while
+  you've been away from the keyboard for 2+ minutes.
+
+The Telegram parts need an executable `~/agent/notify.py "text"` that messages you (mine is a small
+bot).
 
 `cheat` shows every command and key. Details per topic live in the files themselves.
 

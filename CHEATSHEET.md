@@ -6,8 +6,9 @@
 
 | Command | What it does |
 |---|---|
-| `organism` | Vital signs: uptime, temps, RAM, disk, agents, the LOQ's Ollama, containers, updates |
+| `organism` | Vital signs: uptime, temps, RAM, disk, agents, the LOQ's Ollama, your other machines, containers, updates |
 | `organism ping` | Send that panel to your Telegram |
+| `organism check` | The immune system: looks for problems (an agent dies, a container crashes or turns unhealthy, disk over 90%, CPU over 85°C, a reboot is due) and messages your Telegram when one shows up two checks in a row, and again when it's fixed. `--dry` shows what it would send, `--test` sends a test |
 | `bot` / `bot logs` / `bot restart` | The Telegram agent-bot service: status, live logs, restart |
 | `bot say hi` | Message yourself on Telegram |
 | `cc` | Claude Code inside tmux: keeps running when you walk away. `cc` again (even over SSH) jumps back in |
@@ -87,8 +88,9 @@ The bar at the bottom shows your agents, containers and CPU temperature.
 |---|---|
 | `~/dotfiles/` | All of this. A git repo: commit it, push it, reuse it on your other machines |
 | `~/dotfiles/bash/` | Shell setup, one numbered file per topic |
-| `~/dotfiles/local.sh` | This machine only (not in git): `DOT_BLESH=0`, `DOT_SPLASH=0`, `DOT_NERD=1` |
+| `~/dotfiles/local.sh` | This machine only (not in git): `DOT_BLESH=0`, `DOT_SPLASH=0`, `DOT_NERD=1`, `export DOT_PING=0` (no Claude pings) or `export DOT_PING_IDLE=300` (wait 5 min) |
 | `~/dotfiles/install.sh` | Re-run any time; `--update` upgrades all tools |
+| `~/.config/dotfiles/devices` | Your other machines (name, address, what to check), shown by `organism` and at login |
 | `~/.local/bin/` | The tools themselves (no sudo was needed) |
 
 Undo everything: delete the `# >>> dotfiles >>>` block at the end of `~/.bashrc`.
