@@ -1,0 +1,14 @@
+# ~/.inputrc (readline): nicer Tab completion and history search in bash and other readline programs
+$include /etc/inputrc
+
+set completion-ignore-case on        # Tab ignores upper/lower case
+set completion-map-case on           # ...and treats - and _ the same
+set show-all-if-ambiguous on         # one Tab shows all matches
+set colored-stats on                 # colour matches by file type
+set colored-completion-prefix on
+set mark-symlinked-directories on
+set visible-stats on
+
+# type the start of a command, then Up/Down to cycle through matching history
+"\e[A": history-search-backward
+"\e[B": history-search-forward

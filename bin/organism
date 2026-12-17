@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# organism: vital signs of this machine and the agents living on it.
+#   organism               full panel
+#   organism ping          send the panel to your Telegram (through ~/agent/notify.py)
+#   organism --tmux        compact status for the tmux bar
+#   organism --agents | --muscle | --containers | --system   one line each (the login splash uses these)
+#   add --color to force colours when piping
+# Agents are the systemd *user* services and timers in ~/.config/systemd/user:
+# every new agent you add there shows up here automatically.
+set -uo pipefail
+
+MODE=plain
+[[ -t 1 && -z ${NO_COLOR:-} ]] && MODE=ansi
+for a in "$@"; do [[ $a == --color ]] && MODE=ansi; done
+[[ ${1:-} == --tmux ]] && MODE=tmux
+
+declare -A ANSI=([red]=31 [green]=32 [yellow]=33 [blue]=34 [magenta]=35 [cyan]=36 [dim]=90 [bold]=1 [white]=97)
+paint() {
+  case $MODE in
+    ansi) printf '\e[%sm%s\e[0m' "${ANSI[$1]}" "$2" ;;
+    tmux) local c=$1; [[ $c == dim ]] && c=brightblack; printf '#[fg=%s]%s#[default]' "$c" "$2" ;;
+    *)    printf '%s' "$2" ;;
+  esac
+}
+dot() { paint "$1" "●"; }
+
+dur() {  # seconds -> 2d 15h / 3h 12m / 7m
+  local s=${1:-0} d h m
+  ((s < 0)) && s=0
+  d=$((s / 86400)) h=$((s % 86400 / 3600)) m=$((s % 3600 / 60))
+  if ((d)); then echo "${d}d ${h}h"; elif ((h)); then echo "${h}h ${m}m"; else echo "${m}m"; fi
+}
+bar() {  # bar <percent> [width]
+  local p=$1 w=${2:-10} f full empty col=green
+  f=$(((p * w + 50) / 100)); ((f > w)) && f=$w
+  printf -v full '%*s' "$f" ''; printf -v empty '%*s' "$((w - f))" ''
+  ((p >= 75)) && col=yellow; ((p >= 90)) && col=red
+  printf '%s%s' "$(paint $col "${full// /█}")" "$(paint dim "${empty// /░}")"
+}
+gib() { awk -v b="$1" 'BEGIN { printf (b >= 1073741824 ? "%.1fG" : "%.0fM"), (b >= 1073741824 ? b/1073741824 : b/1048576) }'; }
+NOW=$(date +%s)
+
+# ── agents: user services + timers ───────────────────────────────────
+AG_OK=0 AG_ALL=0 AG_BAD=0 AG_LINES=() AG_SHORT=()
+agents() {
+  local dir="$HOME/.config/systemd/user" f unit base kind props state sub since mem next last col line
+  shopt -s nullglob
+  for f in "$dir"/*.service "$dir"/*.timer; do
+    unit=${f##*/} base=${unit%.*} kind=${unit##*.}
+    [[ $kind == service && -e $dir/$base.timer ]] && continue   # shown through its timer
+    props=$(systemctl --user show "$unit" -p ActiveState -p SubState -p ActiveEnterTimestamp \
+              -p MemoryCurrent -p NextElapseUSecRealtime -p LastTriggerUSec 2>/dev/null)
+    state=$(sed -n 's/^ActiveState=//p' <<<"$props") sub=$(sed -n 's/^SubState=//p' <<<"$props")
+    AG_ALL=$((AG_ALL + 1))
+    if [[ $kind == timer ]]; then
+      next=$(sed -n 's/^NextElapseUSecRealtime=//p' <<<"$props")
+      last=$(sed -n 's/^LastTriggerUSec=//p' <<<"$props")
+      if [[ $state == active ]]; then
+        col=green AG_OK=$((AG_OK + 1))
+        line="scheduled"
+        [[ -n $next && $next != n/a ]] && line+=" · next in $(dur $(($(date -d "$next" +%s 2>/dev/null || echo "$NOW") - NOW)))"
+        [[ -n $last && $last != n/a ]] && line+=" · last $(dur $((NOW - $(date -d "$last" +%s 2>/dev/null || echo "$NOW")))) ago"
+      else col=red AG_BAD=$((AG_BAD + 1)) line="timer $state"; fi
+    else
+      since=$(sed -n 's/^ActiveEnterTimestamp=//p' <<<"$props")
+      mem=$(sed -n 's/^MemoryCurrent=//p' <<<"$props")
+      case $state in
+        active)
+          col=green AG_OK=$((AG_OK + 1)) line="running"
+          [[ -n $since ]] && line+=" $(dur $((NOW - $(date -d "$since" +%s 2>/dev/null || echo "$NOW"))))"
+          [[ $mem =~ ^[0-9]+$ ]] && line+=" · $(gib "$mem")"
+          ;;
+        failed) col=red AG_BAD=$((AG_BAD + 1)) line="FAILED · see: journalctl --user -u $unit" ;;
+        activating) col=yellow line="starting ($sub)" ;;
+        *) col=dim line="stopped" ;;
+      esac
+    fi
+    AG_LINES+=("$(dot $col) $(printf '%-16s' "$base") $line")
+    AG_SHORT+=("$(dot $col) $base ${line%% ·*}")
+  done
+}
+
+# ── containers ───────────────────────────────────────────────────────
+CT_OK=0 CT_ALL=0 CT_LINES=() CT_SHORT=()
+containers() {
+  command -v docker >/dev/null || return 0
+  local name state status col
+  while IFS=$'\t' read -r name state status; do
+    [[ -n $name ]] || continue
+    if [[ $state == exited && $status == "Exited (0)"* ]]; then
+      col=dim   # finished cleanly (a one-off run): not a problem, not counted
+    else
+      CT_ALL=$((CT_ALL + 1))
+      case $state in
+        running) if [[ $status == *unhealthy* ]]; then col=yellow; else col=green CT_OK=$((CT_OK + 1)); fi ;;
+        restarting|paused) col=yellow ;;
+        *) col=red ;;
+      esac
+    fi
+    CT_LINES+=("$(dot $col) $(printf '%-16s' "$name") ${status,}")
+    local h=""; [[ $status == *"(healthy)"* ]] && h=" (healthy)"; [[ $status == *unhealthy* ]] && h=" (unhealthy)"
+    [[ $col == dim ]] || CT_SHORT+=("$(dot $col) $name$h")
+  done < <(timeout 3 docker ps -a --format '{{.Names}}\t{{.State}}\t{{.Status}}' 2>/dev/null)
+}
+
+# ── muscle: the Ollama box your containers talk to (the LOQ laptop) ─
+muscle() {
+  command -v docker >/dev/null || return 0
+  local url ids v n host
+  ids=$(timeout 3 docker ps -q 2>/dev/null)
+  [[ -n $ids ]] || return 0
+  url=$(timeout 3 docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' $ids 2>/dev/null \
+        | sed -n 's/^OLLAMA_BASE_URL=//p' | head -1)
+  [[ -n $url ]] || return 0
+  host=${url#*://}; host=${host%%/*}
+  if v=$(curl -fsS -m 1 "$url/api/tags" 2>/dev/null); then
+    n=$(jq '.models | length' <<<"$v" 2>/dev/null)
+    MUSCLE="$(dot green) ollama @ $host · online${n:+ · $n models}"
+  else
+    MUSCLE="$(dot dim) ollama @ $host · offline (laptop asleep?)"
+  fi
+}
+
+# ── system: updates, reboot, failed units ────────────────────────────
+system() {
+  local f=/var/lib/update-notifier/updates-available n=0 s=0 parts=() col=green failed
+  if [[ -r $f ]]; then
+    n=$(grep -oE '^[0-9]+ updates? can be applied' "$f" | grep -oE '^[0-9]+' || true)
+    s=$(grep -oE '^[0-9]+ of these updates? (is|are) (a )?(standard )?security' "$f" | grep -oE '^[0-9]+' || true)
+  fi
+  n=${n:-0} s=${s:-0}
+  if ((n > 0)); then col=yellow; parts+=("$n updates$( ((s > 0)) && echo " ($s security)")"); else parts+=("up to date"); fi
+  if [[ -e /run/reboot-required ]]; then col=yellow; parts+=("reboot needed"); else parts+=("no reboot needed"); fi
+  failed=$(systemctl --failed --no-legend 2>/dev/null | wc -l)
+  ((failed > 0)) && { col=red; parts+=("$failed failed system units"); }
+  local IFS='|'; SYSTEM="$(dot $col) $(sed 's/|/ · /g' <<<"${parts[*]}")"
+  SYSTEM_COL=$col
+}
+
+join() { local IFS=$1; shift; sed "s/$IFS/  /g" <<<"$*"; }
+
+case ${1:-} in
+  --agents)
+    agents
+    if ((AG_ALL > 2)); then for i in "${!AG_SHORT[@]}"; do AG_SHORT[i]=${AG_SHORT[i]% *}; done; fi
+    ((AG_ALL)) && join $'\x1f' "${AG_SHORT[@]}" || echo "none yet"; exit 0 ;;
+  --containers) containers; ((${#CT_SHORT[@]})) && join $'\x1f' "${CT_SHORT[@]}" || echo "none"; exit 0 ;;
+  --muscle)     MUSCLE=""; muscle; [[ -n $MUSCLE ]] && echo "$MUSCLE" || echo "not linked"; exit 0 ;;
+  --system)     system; echo "$SYSTEM"; exit 0 ;;
+  --tmux)
+    agents; containers
+    a=green; ((AG_OK < AG_ALL)) && a=yellow; ((AG_BAD)) && a=red
+    c=green; ((CT_OK < CT_ALL)) && c=red
+    out=""
+    ((AG_ALL)) && out+="$(dot $a) agents $AG_OK/$AG_ALL "
+    ((CT_ALL)) && out+="$(dot $c) docker $CT_OK/$CT_ALL "
+    t=$(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1)
+    [[ -n $t ]] && out+="$(paint dim "$((t / 1000))°C") "
+    printf '%s' "$out"; exit 0 ;;
+  ping)
+    "$0" | "$HOME/agent/notify.py" && echo "Sent to Telegram."; exit $? ;;
+  -h|--help) sed -n '2,9p' "$0" | cut -c3-; exit 0 ;;
+esac
+
+# ── full panel ───────────────────────────────────────────────────────
+read -r up _ </proc/uptime; up=${up%.*}
+read -r l1 l5 l15 _ </proc/loadavg
+temp=""
+for z in /sys/class/thermal/thermal_zone*; do
+  [[ $(cat "$z/type" 2>/dev/null) == x86_pkg_temp ]] && temp=$(($(cat "$z/temp") / 1000))
+done
+[[ -z $temp ]] && t=$(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1) && [[ -n $t ]] && temp=$((t / 1000))
+read -r mt ma st sf < <(awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} /^SwapTotal/{s=$2} /^SwapFree/{f=$2} END{print t*1024, a*1024, s*1024, f*1024}' /proc/meminfo)
+mu=$((mt - ma)) mp=$(((mt - ma) * 100 / mt))
+read -r ds du < <(df -P -B1 / | awk 'NR==2{print $2, $3}')
+dp=$((du * 100 / ds))
+ip4=$(ip -4 -o route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<NF;i++) if ($i=="src") print $(i+1)}')
+
+agents; containers; MUSCLE=""; muscle; system
+
+K() { paint cyan "$(printf '%-11s' "$1")"; }
+host=$(hostname)
+title="$(paint bold "$host") $(paint dim '·') $(paint magenta organism)"
+when=$(date '+%a %d %b %H:%M')
+pad=$((70 - ${#host} - 11 - ${#when})); ((pad < 1)) && pad=1
+printf '\n  %s%*s%s\n' "$title" "$pad" '' "$(paint dim "$when")"
+printf '  %s\n' "$(paint dim '──────────────────────────────────────────────────────────────────────')"
+printf '  %s %s\n' "$(K heartbeat)" "up $(dur "$up") $(paint dim ·) load $l1 $l5 $l15 $(paint dim ·) $(nproc) cores"
+cpu="${temp:+cpu ${temp}°C $(paint dim ·) }"
+printf '  %s %s\n' "$(K brain)" "${cpu}ram $(bar $mp) $(gib $mu)/$(gib $mt)$( ((st > 0)) && printf ' %s swap %s' "$(paint dim ·)" "$(gib $((st - sf)))")"
+printf '  %s %s\n' "$(K storage)" "/ $(bar $dp) $(gib $du)/$(gib $ds) ($dp%)"
+if ((AG_ALL)); then
+  first=1; for l in "${AG_LINES[@]}"; do printf '  %s %s\n' "$( ((first)) && K agents || printf '%-11s' '')" "$l"; first=0; done
+else
+  printf '  %s %s\n' "$(K agents)" "$(paint dim 'none yet: add a service or timer in ~/.config/systemd/user')"
+fi
+[[ -n $MUSCLE ]] && printf '  %s %s\n' "$(K muscle)" "$MUSCLE"
+if ((${#CT_LINES[@]})); then
+  first=1; for l in "${CT_LINES[@]}"; do printf '  %s %s\n' "$( ((first)) && K containers || printf '%-11s' '')" "$l"; first=0; done
+fi
+ssh=red; { systemctl is-active -q ssh.socket || systemctl is-active -q ssh.service; } 2>/dev/null && ssh=green
+fw=red; grep -qs '^ENABLED=yes' /etc/ufw/ufw.conf && fw=green
+printf '  %s %s\n' "$(K network)" "${ip4:-offline} $(paint dim ·) ssh $(dot $ssh) $(paint dim ·) firewall $(dot $fw)"
+printf '  %s %s\n\n' "$(K system)" "$SYSTEM"

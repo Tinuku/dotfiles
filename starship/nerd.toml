@@ -1,0 +1,113 @@
+# starship prompt, Nerd Font edition: same layout as console.toml, with icons.
+# Used when DOT_NERD=1 (automatic inside `glass`). The icons need a Nerd Font.
+"$schema" = 'https://starship.rs/config-schema.json'
+
+add_newline = true
+command_timeout = 1000
+
+format = """
+[╭─](bright-black) $os$username$hostname$directory$git_branch$git_state$git_status$python$nodejs$rust$golang$docker_context$fill$cmd_duration$jobs$status$time
+[╰─](bright-black)$character"""
+
+[fill]
+symbol = " "
+
+[os]
+disabled = false
+style = "bold blue"
+format = "[$symbol]($style)"
+
+[os.symbols]
+Ubuntu = " "
+Debian = " "
+Raspbian = " "
+Linux = " "
+
+[character]
+success_symbol = "[❯](bold green)"
+error_symbol = "[❯](bold red)"
+vimcmd_symbol = "[❮](bold green)"
+
+[username]
+format = "[$user]($style)[@](bright-black)"
+style_user = "bold yellow"
+style_root = "bold red"
+
+[hostname]
+ssh_only = true
+format = "[$hostname]($style) "
+style = "bold yellow"
+
+[directory]
+style = "bold cyan"
+read_only = " "
+read_only_style = "red"
+truncation_length = 4
+truncate_to_repo = false
+truncation_symbol = "…/"
+format = "[$path]($style)[$read_only]($read_only_style) "
+
+[git_branch]
+symbol = " "
+style = "bold purple"
+format = "on [$symbol$branch(:$remote_branch)]($style) "
+
+[git_state]
+format = '[\($state( $progress_current/$progress_total)\)]($style) '
+
+[git_status]
+style = "bold red"
+format = '([\[$all_status$ahead_behind\]]($style) )'
+ahead = "⇡${count}"
+behind = "⇣${count}"
+diverged = "⇡${ahead_count}⇣${behind_count}"
+conflicted = "="
+untracked = "?"
+stashed = "≡"
+modified = "!"
+staged = "+"
+renamed = "»"
+deleted = "✘"
+
+[python]
+symbol = " "
+style = "yellow"
+format = 'via [${symbol}${pyenv_prefix}(${version} )(\($virtualenv\) )]($style)'
+
+[nodejs]
+symbol = " "
+format = "via [$symbol($version )]($style)"
+
+[rust]
+symbol = " "
+format = "via [$symbol($version )]($style)"
+
+[golang]
+symbol = " "
+format = "via [$symbol($version )]($style)"
+
+[docker_context]
+symbol = " "
+format = "via [$symbol$context]($style) "
+
+[cmd_duration]
+min_time = 2000
+style = "yellow"
+format = "[ $duration]($style) "
+
+[jobs]
+symbol = " "
+style = "bold blue"
+format = "[$symbol$number]($style) "
+
+[status]
+disabled = false
+symbol = " "
+style = "bold red"
+format = "[$symbol$status]($style) "
+
+[time]
+disabled = false
+time_format = "%H:%M"
+style = "bright-black"
+format = "[ $time]($style)"

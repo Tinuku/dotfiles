@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# glass: a GPU-drawn, full-screen terminal straight on the bare metal (no desktop needed).
+# Real fonts with icons, 24-bit colour, emoji, images. Type `exit` to come back to the console.
+# Ctrl+Alt+F1..F6 still switch consoles. Ctrl+= / Ctrl+- zoom.
+# Needs two small packages, installed once with:  sudo ~/dotfiles/root-setup.sh
+set -uo pipefail
+D="${DOTFILES:-$HOME/dotfiles}"
+
+if ! command -v cage >/dev/null || ! command -v foot >/dev/null; then
+  echo "glass needs cage + foot. Install them once with:  sudo $D/root-setup.sh"
+  exit 1
+fi
+if [[ -n ${TMUX:-} || $(tty 2>/dev/null) != /dev/tty[0-9]* ]]; then
+  echo "Start glass from the bare console (tty1-6), outside tmux."
+  exit 1
+fi
+
+"$D/bin/theme" --write-foot
+DOT_NERD=1 cage -s -- foot --config "$D/foot/foot.ini" "$@"
+status=$?
+"$D/bin/theme" --apply   # back on the console: re-send the colours
+exit $status

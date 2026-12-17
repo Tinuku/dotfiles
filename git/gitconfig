@@ -1,0 +1,47 @@
+# Shared git settings, included from ~/.gitconfig by install.sh.
+# Your identity stays in ~/.gitconfig (set it once):
+#   git config --global user.name  "Your Name"
+#   git config --global user.email "you@example.com"
+
+[core]
+    pager = delta
+[interactive]
+    diffFilter = delta --color-only
+[delta]
+    navigate = true            # n / N jump between files in a diff
+    line-numbers = true
+    dark = true
+    syntax-theme = ansi        # follows the terminal palette, so `theme` recolours diffs
+    file-style = bold yellow
+    hunk-header-style = file line-number syntax
+[delta "console"]
+    # the bare console can't tint backgrounds well: plain red/green text instead
+    minus-style = red
+    minus-emph-style = bold red
+    plus-style = green
+    plus-emph-style = bold green
+    line-numbers-minus-style = red
+    line-numbers-plus-style = green
+
+[init]
+    defaultBranch = main
+[push]
+    autoSetupRemote = true     # first `git push` on a new branch just works
+[pull]
+    rebase = false
+[fetch]
+    prune = true
+[diff]
+    colorMoved = default
+    algorithm = histogram
+[merge]
+    conflictStyle = zdiff3
+[rerere]
+    enabled = true             # remember how you resolved a conflict, reuse it next time
+
+[alias]
+    st = status -sb
+    lg = log --graph --date=short --pretty=format:'%C(yellow)%h%C(reset) %C(cyan)%ad%C(reset) %s%C(auto)%d %C(brightblack)%an%C(reset)'
+    last = log -1 HEAD --stat
+    undo = reset --soft HEAD~1
+    amend = commit --amend --no-edit

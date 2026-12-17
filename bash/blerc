@@ -1,0 +1,26 @@
+# ble.sh settings (loaded by 30-blesh.sh)
+
+# character widths from the Unicode tables, instead of probing the terminal at startup
+# (probing prints test glyphs, which would flash on the bare console)
+bleopt char_width_mode=west
+
+# history is shared live between open shells
+bleopt history_share=1
+
+# the prompt already shows exit codes and durations, so ble.sh doesn't need to
+bleopt exec_errexit_mark=
+bleopt exec_elapsed_mark=
+
+# suggestions appear quickly; the end-of-output marker uses a glyph the console font has
+bleopt complete_auto_delay=50
+bleopt prompt_eol_mark=$'\e[94m↵\e[m'
+
+# no bell on mistakes
+bleopt edit_abell=
+bleopt edit_vbell=
+
+# colours: grey suggestions, and use the 16 palette colours so `theme` applies
+ble-face auto_complete='fg=8'
+ble-face command_builtin='fg=2' command_alias='fg=6' command_function='fg=6' command_file='fg=2'
+ble-face syntax_error='fg=1,bold' command_keyword='fg=5'
+ble-face filename_directory='fg=4,underline' syntax_quoted='fg=3' syntax_varname='fg=3'

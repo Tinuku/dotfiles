@@ -1,0 +1,40 @@
+// fastfetch: the login splash (run `fastfetch` any time).
+// Logo: hive.txt, a honeycomb of agent cells. The last lines come from `organism`.
+{
+  "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
+  "logo": {
+    "type": "file",
+    "source": "~/dotfiles/fastfetch/hive.txt",
+    "color": { "1": "blue", "2": "green", "3": "magenta", "4": "yellow", "5": "cyan" },
+    "padding": { "top": 2, "left": 2, "right": 4 }
+  },
+  "display": {
+    "separator": "  ",
+    "color": { "keys": "cyan", "title": "magenta" },
+    "key": { "width": 11 },
+    "bar": {
+      "char": { "elapsed": "█", "total": "░" },
+      "border": { "left": "", "right": "" },
+      "width": 10
+    },
+    "percent": { "type": ["bar", "num"] }
+  },
+  "modules": [
+    "title",
+    { "type": "separator", "string": "─" },
+    { "type": "os", "key": "os" },
+    { "type": "kernel", "key": "kernel" },
+    { "type": "uptime", "key": "uptime" },
+    { "type": "cpu", "key": "cpu", "temp": true },
+    { "type": "memory", "key": "ram" },
+    { "type": "disk", "key": "disk", "folders": "/" },
+    { "type": "localip", "key": "ip", "showPrefixLen": false, "defaultRouteOnly": true },
+    "break",
+    { "type": "command", "key": "agents", "text": "${DOTFILES:-$HOME/dotfiles}/bin/organism --agents --color" },
+    { "type": "command", "key": "muscle", "text": "${DOTFILES:-$HOME/dotfiles}/bin/organism --muscle --color" },
+    { "type": "command", "key": "containers", "text": "${DOTFILES:-$HOME/dotfiles}/bin/organism --containers --color" },
+    { "type": "command", "key": "system", "text": "${DOTFILES:-$HOME/dotfiles}/bin/organism --system --color" },
+    "break",
+    { "type": "colors", "symbol": "circle" }
+  ]
+}

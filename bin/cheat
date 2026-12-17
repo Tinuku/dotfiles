@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# cheat: the cheat sheet for this setup (q to quit, / to search)
+D="${DOTFILES:-$HOME/dotfiles}"
+if command -v glow >/dev/null; then
+  exec glow -p -s dark -w 100 "$D/CHEATSHEET.md"
+else
+  exec less "$D/CHEATSHEET.md"
+fi

@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# theme: colour themes for the bare console (and for `glass`).
+#   theme              show the current theme and the list
+#   theme <name>       switch now and remember it
+#   theme next         cycle to the next one
+#   theme --apply      re-send the saved theme (done at console login)
+#   theme --write-foot write the saved theme for foot (`glass`)
+set -uo pipefail
+
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles"
+mkdir -p "$CONF"
+DEFAULT=tokyonight
+ORDER=(tokyonight catppuccin dracula gruvbox nord matrix)
+# slots:        bg     red    green  yellow blue   magent cyan   fg     | bright: dim/grey ... white
+declare -A P=(
+  [tokyonight]="1a1b26 f7768e 9ece6a e0af68 7aa2f7 bb9af7 7dcfff c0caf5 565f89 ff899d b9f27c ffc777 8db0ff c7a9ff a4daff eef1ff"
+  [catppuccin]="1e1e2e f38ba8 a6e3a1 f9e2af 89b4fa cba6f7 94e2d5 cdd6f4 6c7086 f7a8be c0edbc fbecc6 a9c8fb dcc3fa b5ece3 f2f4ff"
+  [dracula]="282a36 ff5555 50fa7b f1fa8c bd93f9 ff79c6 8be9fd f8f8f2 6272a4 ff6e6e 69ff94 ffffa5 d6acff ff92df a4ffff ffffff"
+  [gruvbox]="282828 fb4934 b8bb26 fabd2f 83a598 d3869b 8ec07c ebdbb2 928374 ff6f5e d5d94a ffd35c a3c2b4 e8a5b8 aad89c fbf1c7"
+  [nord]="2e3440 bf616a a3be8c ebcb8b 81a1c1 b48ead 88c0d0 e5e9f0 616e88 d4787f b8cfa3 f0d8a8 9bb5d1 c5a5c0 a3d1dc f8f9fb"
+  [matrix]="020a04 ff4f4f 33ff66 c6ff4d 1fb85a 5cffb0 2ee6b8 3ee672 2f8a4a ff7a7a 8affa8 e0ff99 52d982 9effd0 7affdf c8ffd6"
+)
+
+saved=$(cat "$CONF/theme" 2>/dev/null || true)
+[[ -n $saved && -n ${P[$saved]+x} ]] || saved=$DEFAULT
+
+# target: the terminal to recolour (inside tmux: the screen tmux is drawn on)
+target() {
+  if [[ -n ${TMUX:-} ]]; then
+    OUT=$(tmux display -p '#{client_tty}' 2>/dev/null); KIND=$(tmux display -p '#{client_termname}' 2>/dev/null)
+  else
+    OUT=$(tty 2>/dev/null); KIND=$TERM
+  fi
+  [[ -n $OUT && -w $OUT ]]
+}
+
+apply() {
+  local c i
+  read -ra c <<<"${P[$1]}"
+  target || return 0
+  if [[ $KIND == linux ]]; then      # Linux console: ESC ] P <slot> <rrggbb>
+    { for i in {0..15}; do printf '\e]P%X%s' "$i" "${c[i]}"; done; } >"$OUT"
+  else                               # xterm-style terminals: OSC 4 palette + OSC 10/11/12 fg/bg/cursor
+    { for i in {0..15}; do printf '\e]4;%d;#%s\e\\' "$i" "${c[i]}"; done
+      printf '\e]10;#%s\e\\\e]11;#%s\e\\\e]12;#%s\e\\' "${c[7]}" "${c[0]}" "${c[7]}"; } >"$OUT"
+  fi
+}
+
+write_foot() {
+  local c i
+  read -ra c <<<"${P[$1]}"
+  {
+    echo "# Written by \`theme\` ($1). foot.ini includes this file."
+    echo "[colors]"
+    echo "background=${c[0]}"
+    echo "foreground=${c[7]}"
+    for i in 0 1 2 3 4 5 6 7; do echo "regular$i=${c[i]}"; done
+    for i in 0 1 2 3 4 5 6 7; do echo "bright$i=${c[i+8]}"; done
+  } >"$CONF/foot-colors.ini"
+}
+
+swatch() {
+  local i
+  printf '  '; for i in 0 1 2 3 4 5 6 7; do printf '\e[3%dm██' "$i"; done
+  printf '  '; for i in 0 1 2 3 4 5 6 7; do printf '\e[9%dm██' "$i"; done
+  printf '\e[0m\n'
+}
+
+list() {
+  local n
+  for n in "${ORDER[@]}"; do
+    if [[ $n == "$saved" ]]; then printf '  \e[1;32m▶ %s\e[0m\n' "$n"; else printf '    %s\n' "$n"; fi
+  done
+  printf '\n  theme <name> to switch · theme next to cycle\n'
+}
+
+use() {
+  saved=$1
+  echo "$1" >"$CONF/theme"
+  apply "$1"
+  write_foot "$1"
+  printf 'theme: \e[1m%s\e[0m\n' "$1"; swatch
+}
+
+case ${1:-} in
+  "")           printf 'theme: \e[1m%s\e[0m\n' "$saved"; swatch; echo; list ;;
+  --apply)      apply "$saved" ;;
+  --write-foot) write_foot "$saved" ;;
+  next)
+    for i in "${!ORDER[@]}"; do [[ ${ORDER[i]} == "$saved" ]] && break; done
+    use "${ORDER[$(( (i + 1) % ${#ORDER[@]} ))]}" ;;
+  -h|--help)    sed -n '2,7p' "$0" | cut -c3- ;;
+  *)
+    [[ -n ${P[$1]+x} ]] || { echo "No theme called '$1'."; list; exit 1; }
+    use "$1" ;;
+esac

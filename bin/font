@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# font: console font size (Terminus, crisp). Works on the bare console (tty1-6), outside tmux.
+#   font            show the current size and the choices
+#   font <size>     small · medium · big · large · huge · stock
+#   font --apply    set the saved size (done at console login)
+set -uo pipefail
+
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles"
+mkdir -p "$CONF"
+DIR=/usr/share/consolefonts
+declare -A F=(
+  [small]=Uni2-Terminus16          # 8x16
+  [medium]=Uni2-TerminusBold20x10  # 10x20
+  [big]=Uni2-TerminusBold24x12     # 12x24  (default)
+  [large]=Uni2-TerminusBold28x14   # 14x28
+  [huge]=Uni2-TerminusBold32x16    # 16x32
+  [stock]=Uni2-Fixed16             # Ubuntu's original
+)
+ORDER=(small medium big large huge stock)
+DEFAULT=big
+
+saved=$(cat "$CONF/font" 2>/dev/null || true)
+[[ -n $saved && -n ${F[$saved]+x} ]] || saved=$DEFAULT
+on_console() { [[ -z ${TMUX:-} && $(tty 2>/dev/null) == /dev/tty[0-9]* ]]; }
+grid() { stty size 2>/dev/null | awk '{print $2" x "$1" characters"}'; }
+
+case ${1:-} in
+  --apply) on_console && setfont "$DIR/${F[$saved]}.psf.gz" 2>/dev/null; exit 0 ;;
+  "")      echo "console font: $saved ($(grid))"; echo "sizes: ${ORDER[*]}   ->  font <size>"; exit 0 ;;
+  -h|--help) sed -n '2,5p' "$0" | cut -c3-; exit 0 ;;
+esac
+
+name=$1
+[[ -n ${F[$name]+x} ]] || { echo "No size called '$name'. Sizes: ${ORDER[*]}"; exit 1; }
+echo "$name" >"$CONF/font"
+if on_console; then
+  setfont "$DIR/${F[$name]}.psf.gz" && echo "font: $name ($(grid))"
+else
+  echo "Saved '$name'. It applies at your next console login (fonts can only change on the bare console, outside tmux)."
+fi

@@ -1,0 +1,3 @@
+# merged on top of config.yml when a Nerd Font is available (DOT_NERD=1)
+gui:
+  nerdFontsVersion: "3"

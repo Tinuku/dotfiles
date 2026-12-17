@@ -1,0 +1,5 @@
+# yazi: file manager (`y`). Arrows/hjkl move, Enter opens, Space selects, q quits into that folder.
+[mgr]
+sort_dir_first = true
+show_hidden = false     # press . to toggle
+linemode = "size"

@@ -1,0 +1,6 @@
+# lazydocker: containers, logs and stats in a TUI (`lzd`). Inside: ? shows every key.
+gui:
+  border: rounded
+  theme:
+    activeBorderColor: [cyan, bold]
+    selectedLineBgColor: [blue]

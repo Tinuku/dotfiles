@@ -1,0 +1,8 @@
+# No file icons: the console font can't draw them. Inside `glass`, yazi/nerd/ is used instead
+# (same settings, default icons).
+[icon]
+globs = []
+dirs = []
+files = []
+exts = []
+conds = []

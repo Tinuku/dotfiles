@@ -1,0 +1,7 @@
+# lazygit: git in a TUI (`lg`). Inside: ? shows every key, space stages, c commits, P pushes.
+gui:
+  border: rounded               # ╭╮╰╯ exist in the console font
+  nerdFontsVersion: ""          # icons only inside `glass` (see nerd.yml)
+  theme:
+    activeBorderColor: [cyan, bold]
+    selectedLineBgColor: [blue] # a highlight the 16-colour console can show
