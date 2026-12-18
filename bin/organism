@@ -87,10 +87,10 @@ agents() {
 }
 
 # ── containers ───────────────────────────────────────────────────────
-CT_OK=0 CT_ALL=0 CT_LINES=() CT_SHORT=()
+CT_OK=0 CT_ALL=0 CT_HEALTHY=0 CT_LINES=() CT_SHORT=() CT_BAD=() CT_BADSHORT=() CT_GCOL=() CT_GNAME=()
 containers() {
   command -v docker >/dev/null || return 0
-  local name state status col
+  local name state status col h why
   while IFS=$'\t' read -r name state status; do
     [[ -n $name ]] || continue
     if [[ $state == exited && $status == "Exited (0)"* ]]; then
@@ -104,10 +104,21 @@ containers() {
       esac
     fi
     CT_LINES+=("$(dot $col) $(printf '%-19s' "$name") ${status,}")
-    local h=""; [[ $status == *"(healthy)"* ]] && h=" (healthy)"; [[ $status == *unhealthy* ]] && h=" (unhealthy)"
-    [[ $col == dim ]] || CT_SHORT+=("$(dot $col) $name$h")
-  done < <(timeout 3 docker ps -a --format '{{.Names}}\t{{.State}}\t{{.Status}}' 2>/dev/null)
+    [[ $col == dim ]] && continue
+    h=""
+    [[ $status == *"(healthy)"* ]] && h=" (healthy)" CT_HEALTHY=$((CT_HEALTHY + 1))
+    [[ $status == *unhealthy* ]] && h=" (unhealthy)"
+    CT_SHORT+=("$(dot $col) $name$h")
+    CT_GCOL+=("$col") CT_GNAME+=("$name")
+    if [[ $col != green ]]; then
+      CT_BAD+=("${CT_LINES[-1]}")
+      case $state in running) why=unhealthy ;; exited) why=crashed ;; created) why="never started" ;; *) why=$state ;; esac
+      CT_BADSHORT+=("$name $why")
+    fi
+  done < <(timeout 3 docker ps -a --format '{{.Names}}\t{{.State}}\t{{.Status}}' 2>/dev/null | LC_ALL=C sort)
 }
+ct_colour() { local c=green; ((CT_OK < CT_ALL)) && c=yellow; [[ " ${CT_GCOL[*]} " == *" red "* ]] && c=red; echo $c; }
+ct_problems() { local IFS=,; sed 's/,/, /g' <<<"${CT_BADSHORT[*]}"; }
 
 # ── muscle: the Ollama box your containers talk to (the LOQ laptop) ─
 muscle() {
@@ -354,6 +365,17 @@ heartbeat() {
     m=""; for k in "${DV_SHORT[@]}"; do m+="${m:+, }$(sed -E 's/^● //; s/ · .*//' <<<"$k")"; done
     msg+="devices: $m"$'\n'
   fi
+  # the homelab's own health check, if this machine has one (read-only, about a second)
+  local lc="${ORGANISM_LABCHECK:-$HOME/stacks/bin/lab-check}" out sum
+  if [[ -x $lc ]]; then
+    out=$(timeout 120 "$lc" 2>&1)
+    sum=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$out" | grep -E '^[0-9]+ ok, [0-9]+ problem' | tail -1)
+    if [[ -n $sum ]]; then
+      msg+="homelab check: $sum"$'\n'
+      m=$(grep -F $'\e[31m' <<<"$out" | sed 's/\x1b\[[0-9;]*m//g; s/^● */✗ /; s/  */ /g' | head -5)
+      [[ -n $m ]] && msg+="$m"$'\n'
+    fi
+  fi
 
   # the last 24 hours: alerts, recoveries, internet outages, updates, reboots
   cut=$(date -d '24 hours ago' '+%F %H:%M')
@@ -388,7 +410,15 @@ case ${1:-} in
     agents
     if ((AG_ALL > 2)); then AG_SHORT=("${AG_NAMES[@]}"); fi   # many agents: names only, the dot colour says how each is
     ((AG_ALL)) && join $'\x1f' "${AG_SHORT[@]}" || echo "none yet"; exit 0 ;;
-  --containers) containers; ((${#CT_SHORT[@]})) && join $'\x1f' "${CT_SHORT[@]}" || echo "none"; exit 0 ;;
+  --containers)
+    containers
+    if ((CT_ALL > 6)); then   # a whole homelab: one summary line instead of a wall of names
+      if ((CT_OK == CT_ALL)); then echo "$(dot green) $CT_ALL running · all fine"
+      else echo "$(dot "$(ct_colour)") $CT_OK/$CT_ALL fine · $(ct_problems)"; fi
+    else
+      ((${#CT_SHORT[@]})) && join $'\x1f' "${CT_SHORT[@]}" || echo "none"
+    fi
+    exit 0 ;;
   --muscle)     MUSCLE=""; muscle; [[ -n $MUSCLE ]] && echo "$MUSCLE" || echo "not linked"; exit 0 ;;
   --devices)
     devices
@@ -445,7 +475,18 @@ else
   printf '  %s %s\n' "$(K agents)" "$(paint dim 'none yet: add a service or timer in ~/.config/systemd/user')"
 fi
 [[ -n $MUSCLE ]] && printf '  %s %s\n' "$(K muscle)" "$MUSCLE"
-if ((${#CT_LINES[@]})); then
+if ((CT_ALL > 8)); then   # many containers: a summary, the broken ones in full, then a grid of names
+  sum="$(dot "$(ct_colour)") $CT_OK/$CT_ALL fine $(paint dim ·) $CT_HEALTHY healthy, $((CT_OK - CT_HEALTHY)) without a health check"
+  printf '  %s %s\n' "$(K containers)" "$sum"
+  for l in "${CT_BAD[@]}"; do printf '  %-11s %s\n' '' "$l"; done
+  per=$(( ($(tput cols 2>/dev/null || echo 80) - 14) / 19 )); ((per < 2)) && per=2; ((per > 5)) && per=5
+  row="" n=0
+  for i in "${!CT_GNAME[@]}"; do
+    row+="$(dot "${CT_GCOL[i]}") $(printf '%-17s' "${CT_GNAME[i]:0:17}")"; n=$((n + 1))
+    if ((n % per == 0)); then printf '  %-11s %s\n' '' "$(sed 's/ *$//' <<<"$row")"; row=""; fi
+  done
+  [[ -n $row ]] && printf '  %-11s %s\n' '' "$(sed 's/ *$//' <<<"$row")"
+elif ((${#CT_LINES[@]})); then
   first=1; for l in "${CT_LINES[@]}"; do printf '  %s %s\n' "$( ((first)) && K containers || printf '%-11s' '')" "$l"; first=0; done
 fi
 ssh=red; { systemctl is-active -q ssh.socket || systemctl is-active -q ssh.service; } 2>/dev/null && ssh=green

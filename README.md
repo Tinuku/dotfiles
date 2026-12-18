@@ -26,7 +26,8 @@ git clone <this repo> ~/dotfiles && ~/dotfiles/install.sh
   a row before it alerts, and each change is sent once, so it stays quiet until something happens.
   It also notes internet outages.
 - **A heartbeat:** every morning at 08:00, one short message: all good (or what's wrong) and the
-  last 24 hours: alerts, outages, updates installed. If it doesn't arrive, the server is down,
+  last 24 hours: alerts, outages, updates installed, plus the result of `~/stacks/bin/lab-check` when
+  the machine has one. If it doesn't arrive, the server is down,
   the one thing the immune system can't tell you itself.
 - **`glass`:** a GPU terminal (cage + foot) straight on the bare metal, no desktop:
   JetBrains Mono Nerd Font, 24-bit colour, emoji, images.
