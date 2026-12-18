@@ -3,7 +3,9 @@
 #   organism               full panel
 #   organism ping          send the panel to your Telegram (through ~/agent/notify.py)
 #   organism check         immune system: message Telegram when something breaks or recovers
-#                          (runs every 5 min via organism-immune.timer; --dry prints instead, --test sends a test)
+#                          (runs every 5 min via organism-immune.timer; --dry shows problems, --test sends a test)
+#   organism heartbeat     the daily message (08:00 via organism-heartbeat.timer): all good or what's
+#                          wrong, plus the last 24h: alerts, internet outages, updates. --dry prints it
 #   organism --tmux        compact status for the tmux bar
 #   organism --agents | --muscle | --devices | --containers | --system   one line each (the login splash uses these)
 #   add --color to force colours when piping
@@ -44,7 +46,7 @@ gib() { awk -v b="$1" 'BEGIN { printf (b >= 1073741824 ? "%.1fG" : "%.0fM"), (b 
 NOW=$(date +%s)
 
 # ── agents: user services + timers ───────────────────────────────────
-AG_OK=0 AG_ALL=0 AG_BAD=0 AG_LINES=() AG_SHORT=()
+AG_OK=0 AG_ALL=0 AG_BAD=0 AG_LINES=() AG_SHORT=() AG_NAMES=()
 agents() {
   local dir="$HOME/.config/systemd/user" f unit base kind props state sub since mem next last col line
   shopt -s nullglob
@@ -78,8 +80,9 @@ agents() {
         *) col=dim line="stopped" ;;
       esac
     fi
-    AG_LINES+=("$(dot $col) $(printf '%-16s' "$base") $line")
+    AG_LINES+=("$(dot $col) $(printf '%-19s' "$base") $line")
     AG_SHORT+=("$(dot $col) $base ${line%% ·*}")
+    AG_NAMES+=("$(dot $col) $base")
   done
 }
 
@@ -100,7 +103,7 @@ containers() {
         *) col=red ;;
       esac
     fi
-    CT_LINES+=("$(dot $col) $(printf '%-16s' "$name") ${status,}")
+    CT_LINES+=("$(dot $col) $(printf '%-19s' "$name") ${status,}")
     local h=""; [[ $status == *"(healthy)"* ]] && h=" (healthy)"; [[ $status == *unhealthy* ]] && h=" (unhealthy)"
     [[ $col == dim ]] || CT_SHORT+=("$(dot $col) $name$h")
   done < <(timeout 3 docker ps -a --format '{{.Names}}\t{{.State}}\t{{.Status}}' 2>/dev/null)
@@ -163,10 +166,10 @@ devices() {
       done
     fi
     if ((up)); then
-      DV_LINES+=("$(dot green) $(printf '%-16s' "${names[i]}") online $(paint dim ·) ${addrs[i]}${got:+ $(paint dim ·) $got}")
+      DV_LINES+=("$(dot green) $(printf '%-19s' "${names[i]}") online $(paint dim ·) ${addrs[i]}${got:+ $(paint dim ·) $got}")
       DV_SHORT+=("$(dot green) ${names[i]} online${got:+ · $got}")
     else
-      DV_LINES+=("$(dot dim) $(printf '%-16s' "${names[i]}") $(paint dim "offline · ${addrs[i]}")")
+      DV_LINES+=("$(dot dim) $(printf '%-19s' "${names[i]}") $(paint dim "offline · ${addrs[i]}")")
       DV_SHORT+=("$(dot dim) ${names[i]} $(paint dim offline)")
     fi
   done
@@ -194,17 +197,17 @@ join() { local IFS=$1; shift; sed "s/$IFS/  /g" <<<"$*"; }
 # ── immune system ────────────────────────────────────────────────────
 # Each run lists current problems, compares them with the last run and sends ONE Telegram
 # message with what is new (after 2 runs in a row, so blips don't page you) and what recovered.
+# It also notes internet outages, and delivers a heartbeat that could not go out on time.
 NOTIFY="${ORGANISM_NOTIFY:-$HOME/agent/notify.py}"
-check() {
-  local mode=${1:-send} sdir="${XDG_STATE_HOME:-$HOME/.local/state}/organism"
-  local sfile="$sdir/immune.tsv" host k c a m
-  host=$(hostname); mkdir -p "$sdir"
-  if [[ $mode == --test ]]; then
-    "$NOTIFY" "🧪 $host immune system: test alert. If you can read this, alerts reach you." && echo "test sent"
-    return
-  fi
-  declare -A NOW=() PC=() PA=() PM=()
+SDIR="${XDG_STATE_HOME:-$HOME/.local/state}/organism"
+EVENTS="$SDIR/events.log"
+event() { mkdir -p "$SDIR"; printf '%s\t%s\n' "$(date '+%F %H:%M')" "$*" >>"$EVENTS"; }
+send()  { [[ -x $NOTIFY ]] && timeout 30 "$NOTIFY" "$1" >/dev/null 2>&1; }
 
+# scan: PROB[key]="what is wrong, in words", for everything wrong right now
+declare -A PROB=()
+scan() {
+  PROB=()
   # agents: enabled user services must run; a timer's last run must have succeeded
   local d="$HOME/.config/systemd/user" f unit base kind st res
   shopt -s nullglob
@@ -214,11 +217,11 @@ check() {
     [[ $(systemctl --user is-enabled "$unit" 2>/dev/null) == enabled ]] || continue
     st=$(systemctl --user show "$unit" -p ActiveState --value 2>/dev/null)
     if [[ $kind == service ]]; then
-      [[ $st == active ]] || NOW[agent:$base]="agent $base is down ($st)"
+      [[ $st == active ]] || PROB[agent:$base]="agent $base is down ($st)"
     else
-      [[ $st == active ]] || NOW[agent:$base]="timer $base stopped ($st)"
+      [[ $st == active ]] || PROB[agent:$base]="timer $base stopped ($st)"
       res=$(systemctl --user show "$base.service" -p Result --value 2>/dev/null)
-      [[ -z $res || $res == success ]] || NOW[run:$base]="agent $base: last run failed ($res)"
+      [[ -z $res || $res == success ]] || PROB[run:$base]="agent $base: last run failed ($res)"
     fi
   done
 
@@ -227,49 +230,83 @@ check() {
   while IFS=$'\t' read -r name state status; do
     [[ -n $name ]] || continue
     case $state in
-      running)    [[ $status == *unhealthy* ]] && NOW[ctr:$name]="container $name is unhealthy" ;;
-      restarting) NOW[ctr:$name]="container $name keeps restarting" ;;
-      dead)       NOW[ctr:$name]="container $name is dead" ;;
+      running)    [[ $status == *unhealthy* ]] && PROB[ctr:$name]="container $name is unhealthy" ;;
+      restarting) PROB[ctr:$name]="container $name keeps restarting" ;;
+      dead)       PROB[ctr:$name]="container $name is dead" ;;
       exited)     code=${status#*(}; code=${code%%)*}
-                  [[ $code == 0 ]] || NOW[ctr:$name]="container $name crashed (exit code $code)" ;;
+                  [[ $code == 0 ]] || PROB[ctr:$name]="container $name crashed (exit code $code)" ;;
     esac
   done < <(timeout 5 docker ps -a --format '{{.Names}}\t{{.State}}\t{{.Status}}' 2>/dev/null)
 
   # body: disk, heat, memory
   local pct t avail
   pct=$(df -P / | awk 'NR==2 {gsub("%", "", $5); print $5}')
-  ((pct >= 90)) && NOW[disk]="disk / is ${pct}% full"
+  ((pct >= 90)) && PROB[disk]="disk / is ${pct}% full"
   t=$(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1)
-  [[ -n $t ]] && ((t / 1000 >= 85)) && NOW[temp]="CPU is running hot: $((t / 1000))°C"
+  [[ -n $t ]] && ((t / 1000 >= 85)) && PROB[temp]="CPU is running hot: $((t / 1000))°C"
   avail=$(awk '/^MemTotal/ {t=$2} /^MemAvailable/ {a=$2} END {printf "%d", a * 100 / t}' /proc/meminfo)
-  ((avail < 5)) && NOW[ram]="RAM almost full (${avail}% free)"
+  ((avail < 5)) && PROB[ram]="RAM almost full (${avail}% free)"
 
   # system: pending reboot, failed system services
-  [[ -e /run/reboot-required ]] && NOW[reboot]="reboot needed to finish updates"
+  [[ -e /run/reboot-required ]] && PROB[reboot]="reboot needed to finish updates"
   local failed; failed=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | paste -sd' ')
-  [[ -n $failed ]] && NOW[sysfail]="failed system services: $failed"
+  [[ -n $failed ]] && PROB[sysfail]="failed system services: $failed"
+  return 0
+}
+
+check() {
+  local mode=${1:-send} sfile="$SDIR/immune.tsv" host k c a m
+  host=$(hostname); mkdir -p "$SDIR"
+  if [[ $mode == --test ]]; then
+    "$NOTIFY" "🧪 $host immune system: test alert. If you can read this, alerts reach you." && echo "test sent"
+    return
+  fi
+  declare -A PC=() PA=() PM=()
+  scan
+  if [[ $mode == --dry ]]; then   # look only: no messages, no saved state
+    if ((${#PROB[@]})); then echo "problems right now:"; for k in "${!PROB[@]}"; do echo "  ${PROB[$k]}"; done
+    else echo "no problems right now"; fi
+    return
+  fi
+
+  # senses: can the server reach the internet? Outages go to the event log for the heartbeat.
+  local down="$SDIR/internet.down" since online=0
+  if timeout 4 bash -c 'exec 3<>"/dev/tcp/$1/443"' _ "${ORGANISM_NET_HOST:-api.telegram.org}" 2>/dev/null; then
+    online=1
+    if [[ -f $down ]]; then
+      since=$(<"$down"); rm -f "$down"
+      event "🌐 internet was down $(date -d "@$since" '+%H:%M')–$(date '+%H:%M') (about $(dur $(($(date +%s) - since))))"
+    fi
+  else
+    [[ -f $down ]] || date +%s >"$down"
+  fi
+  # a heartbeat that could not go out on time goes out now
+  if ((online)) && [[ -f $SDIR/heartbeat.pending ]]; then
+    send "$(<"$SDIR/heartbeat.pending")" && rm -f "$SDIR/heartbeat.pending"
+  fi
 
   # compare with the last run
   if [[ -f $sfile ]]; then
     while IFS=$'\t' read -r k c a m; do [[ -n $k ]] && PC[$k]=$c PA[$k]=$a PM[$k]=$m; done <"$sfile"
   fi
   local alerts=() fixed=() lines=()
-  for k in "${!NOW[@]}"; do
+  for k in "${!PROB[@]}"; do
     c=$((${PC[$k]:-0} + 1)); a=${PA[$k]:-0}
     ((c >= 2 && a == 0)) && alerts+=("$k")
-    lines+=("$k"$'\t'"$c"$'\t'"$a"$'\t'"${NOW[$k]}")
+    ((c == 2)) && event "🔴 ${PROB[$k]}"
+    lines+=("$k"$'\t'"$c"$'\t'"$a"$'\t'"${PROB[$k]}")
   done
   for k in "${!PC[@]}"; do
-    [[ -z ${NOW[$k]+x} && ${PA[$k]} == 1 ]] && fixed+=("$k")
+    [[ -z ${PROB[$k]+x} && ${PA[$k]} == 1 ]] || continue
+    fixed+=("$k")
+    ((${PC[$k]} > 0)) && event "🟢 fixed: ${PM[$k]}"
   done
 
   local msg="" sent=0
-  for k in "${alerts[@]}"; do msg+="🔴 ${NOW[$k]}"$'\n'; done
+  for k in "${alerts[@]}"; do msg+="🔴 ${PROB[$k]}"$'\n'; done
   for k in "${fixed[@]}"; do msg+="🟢 fixed: ${PM[$k]}"$'\n'; done
   if [[ -n $msg ]]; then
-    msg="$host · organism"$'\n'"$msg"
-    if [[ $mode == --dry ]]; then printf '%s' "$msg"; sent=0
-    elif [[ -x $NOTIFY ]] && timeout 30 "$NOTIFY" "$msg" >/dev/null 2>&1; then sent=1
+    if send "$host · organism"$'\n'"$msg"; then sent=1
     else echo "immune: could not send the alert, will retry next run" >&2; fi
   fi
 
@@ -283,13 +320,73 @@ check() {
     ((sent)) || for k in "${fixed[@]}"; do printf '%s\t0\t1\t%s\n' "$k" "${PM[$k]}"; done
   } >"$sfile.tmp" && mv "$sfile.tmp" "$sfile"
 
-  echo "immune: ${#NOW[@]} problem(s) now, ${#alerts[@]} new alert(s), ${#fixed[@]} recovered$( ((sent)) && echo ', message sent')"
+  # keep the event log short
+  if [[ -f $EVENTS ]] && (($(wc -l <"$EVENTS") > 1000)); then
+    tail -n 500 "$EVENTS" >"$EVENTS.tmp" && mv "$EVENTS.tmp" "$EVENTS"
+  fi
+  echo "immune: ${#PROB[@]} problem(s) now, ${#alerts[@]} new alert(s), ${#fixed[@]} recovered$( ((sent)) && echo ', message sent')$( ((online)) || echo ', internet down')"
+}
+
+# ── heartbeat: one short message a day (organism-heartbeat.timer, 08:00) ─
+# If it doesn't arrive, the server itself is down: the one thing the immune system can't tell you.
+heartbeat() {
+  local mode=${1:-send} host up t ram disk k m when what cut pk ev=() extra=() msg
+  host=$(hostname); mkdir -p "$SDIR"
+  scan; agents; containers; MUSCLE=""; muscle; devices
+  up=$(awk '{print int($1)}' /proc/uptime)
+  t=$(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1)
+  ram=$(awk '/^MemTotal/ {t=$2} /^MemAvailable/ {a=$2} END {printf "%d", (t - a) * 100 / t}' /proc/meminfo)
+  disk=$(df -P / | awk 'NR==2 {gsub("%", "", $5); print $5}')
+
+  msg="💓 $host · daily heartbeat"$'\n'
+  if ((${#PROB[@]})); then
+    msg+="⚠️ ${#PROB[@]} problem(s) right now:"$'\n'
+    for k in "${!PROB[@]}"; do msg+="• ${PROB[$k]}"$'\n'; done
+  else
+    msg+="✅ all good"$'\n'
+  fi
+  msg+="up $(dur "$up")${t:+ · cpu $((t / 1000))°C} · ram ${ram}% · disk ${disk}%"$'\n'
+  m="agents $AG_OK/$AG_ALL ok"
+  ((CT_ALL)) && m+=" · containers $CT_OK/$CT_ALL ok"
+  [[ -n $MUSCLE ]] && m+=" · $(sed -E 's/^● //; s/ @ [^ ]+//; s/ · (online|offline)/ \1/; s/ · ([0-9]+ models)/ (\1)/' <<<"$MUSCLE")"
+  msg+="$m"$'\n'
+  if ((DV_ALL)); then
+    m=""; for k in "${DV_SHORT[@]}"; do m+="${m:+, }$(sed -E 's/^● //; s/ · .*//' <<<"$k")"; done
+    msg+="devices: $m"$'\n'
+  fi
+
+  # the last 24 hours: alerts, recoveries, internet outages, updates, reboots
+  cut=$(date -d '24 hours ago' '+%F %H:%M')
+  if [[ -f $EVENTS ]]; then
+    while IFS=$'\t' read -r when what; do
+      [[ $when < $cut ]] || ev+=("${when#* } $what")
+    done <"$EVENTS"
+  fi
+  pk=$(awk -v c="$(date -d '24 hours ago' '+%F %T')" 'substr($0, 1, 19) >= c && /Packages that will be upgraded:/ {
+         sub(/.*upgraded: /, ""); n += NF } END { print n + 0 }' /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null)
+  ((${pk:-0})) && extra+=("📦 $pk updates installed automatically")
+  ((up < 86400)) && extra+=("🔄 rebooted $(date -d "@$(($(date +%s) - up))" '+%a %H:%M')")
+  if ((${#ev[@]} + ${#extra[@]})); then
+    msg+="last 24h:"$'\n'
+    if ((${#ev[@]} > 8)); then msg+="• …and $((${#ev[@]} - 8)) earlier events"$'\n'; ev=("${ev[@]: -8}"); fi
+    for k in "${ev[@]}" "${extra[@]}"; do msg+="• $k"$'\n'; done
+  else
+    msg+="last 24h: quiet, nothing happened"$'\n'
+  fi
+
+  if [[ $mode == --dry ]]; then printf '%s' "$msg"; return; fi
+  if send "$msg"; then
+    rm -f "$SDIR/heartbeat.pending"; echo "heartbeat sent"
+  else
+    printf '(late: written at %s while the internet was down)\n%s' "$(date '+%H:%M')" "$msg" >"$SDIR/heartbeat.pending"
+    echo "heartbeat: no internet, the immune check will send it when it's back"
+  fi
 }
 
 case ${1:-} in
   --agents)
     agents
-    if ((AG_ALL > 2)); then for i in "${!AG_SHORT[@]}"; do AG_SHORT[i]=${AG_SHORT[i]% *}; done; fi
+    if ((AG_ALL > 2)); then AG_SHORT=("${AG_NAMES[@]}"); fi   # many agents: names only, the dot colour says how each is
     ((AG_ALL)) && join $'\x1f' "${AG_SHORT[@]}" || echo "none yet"; exit 0 ;;
   --containers) containers; ((${#CT_SHORT[@]})) && join $'\x1f' "${CT_SHORT[@]}" || echo "none"; exit 0 ;;
   --muscle)     MUSCLE=""; muscle; [[ -n $MUSCLE ]] && echo "$MUSCLE" || echo "not linked"; exit 0 ;;
@@ -311,7 +408,8 @@ case ${1:-} in
   ping)
     "$0" | "$NOTIFY" && echo "Sent to Telegram."; exit $? ;;
   check) check "${2:-}"; exit 0 ;;
-  -h|--help) sed -n '2,12p' "$0" | cut -c3-; exit 0 ;;
+  heartbeat) MODE=plain; heartbeat "${2:-}"; exit 0 ;;
+  -h|--help) sed -n '2,14p' "$0" | cut -c3-; exit 0 ;;
 esac
 
 # ── full panel ───────────────────────────────────────────────────────

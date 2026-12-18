@@ -232,7 +232,76 @@ if [[ -d $HOME/.claude ]]; then
   fi
 fi
 
-# ── 4. font for `glass` (the GPU terminal); harmless if you never use it ─
+# Claude Code → phone pings when it finishes or needs you while you're away
+NOTIFIER="$HOME/agent/notify.py"
+if [[ -d $HOME/.claude && -x $NOTIFIER ]]; then
+  if jq -e --arg c "$DOT/claude/notify-hook.sh" '.hooks.Stop[]?.hooks[]? | select(.command == $c)' "$CS" >/dev/null 2>&1; then
+    skip "Claude Code phone pings (hooks already set)"
+  else
+    backup "$CS" --copy
+    jq --arg c "$DOT/claude/notify-hook.sh" '
+        .hooks.Notification = ((.hooks.Notification // []) + [{hooks: [{type: "command", command: $c, timeout: 30}]}])
+      | .hooks.Stop         = ((.hooks.Stop // [])         + [{hooks: [{type: "command", command: $c, timeout: 30}]}])' \
+      "$CS" >"$TMP/cs.json" && cat "$TMP/cs.json" >"$CS" && ok "Claude Code phone pings (Notification + Stop hooks)"
+  fi
+fi
+
+# ── 4. immune system + heartbeat on Telegram (only where ~/agent/notify.py exists) ─
+step "Immune system + heartbeat → Telegram"
+UD="$HOME/.config/systemd/user"
+if [[ -x $NOTIFIER ]] && command -v systemctl >/dev/null; then
+  mkdir -p "$UD"
+  cat >"$UD/organism-immune.service" <<EOF
+[Unit]
+Description=organism immune system: message Telegram when something breaks or recovers
+
+[Service]
+Type=oneshot
+ExecStart=$DOT/bin/organism check
+EOF
+  cat >"$UD/organism-immune.timer" <<'EOF'
+[Unit]
+Description=Run the organism immune check every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
+EOF
+  cat >"$UD/organism-heartbeat.service" <<EOF
+[Unit]
+Description=organism heartbeat: one short Telegram message a day (all good, or what is wrong)
+
+[Service]
+Type=oneshot
+ExecStart=$DOT/bin/organism heartbeat
+EOF
+  cat >"$UD/organism-heartbeat.timer" <<'EOF'
+[Unit]
+Description=Send the organism heartbeat every morning at 08:00
+
+[Timer]
+OnCalendar=*-*-* 08:00:00
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
+EOF
+  if systemctl --user daemon-reload && systemctl --user enable --now organism-immune.timer organism-heartbeat.timer >/dev/null 2>&1; then
+    ok "organism-immune.timer: checks every 5 minutes, messages you only on changes"
+    ok "organism-heartbeat.timer: a short message every morning at 08:00 (silence = server down)"
+  else
+    warn "could not enable the organism timers"
+  fi
+else
+  skip "no ~/agent/notify.py on this machine: immune system and heartbeat not installed"
+fi
+
+# ── 5. font for `glass` (the GPU terminal); harmless if you never use it ─
 step "JetBrains Mono Nerd Font → ~/.local/share/fonts"
 FD="$HOME/.local/share/fonts/JetBrainsMonoNerdFont"
 if [[ $UPDATE == 0 && -f $FD/JetBrainsMonoNerdFont-Regular.ttf ]]; then

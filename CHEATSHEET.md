@@ -8,10 +8,13 @@
 |---|---|
 | `organism` | Vital signs: uptime, temps, RAM, disk, agents, the LOQ's Ollama, your other machines, containers, updates |
 | `organism ping` | Send that panel to your Telegram |
-| `organism check` | The immune system: looks for problems (an agent dies, a container crashes or turns unhealthy, disk over 90%, CPU over 85°C, a reboot is due) and messages your Telegram when one shows up two checks in a row, and again when it's fixed. `--dry` shows what it would send, `--test` sends a test |
+| `organism check` | The immune system, every 5 min by itself: messages your Telegram when something breaks (an agent dies, a container crashes or turns unhealthy, disk over 90%, CPU over 85°C, a reboot is due) two checks in a row, and again when it's fixed. Also notes internet outages. `--dry` shows what's wrong right now, `--test` sends a test |
+| `organism heartbeat` | Every morning at 08:00: "all good" (or what's wrong) plus the last 24 hours: alerts, internet outages, updates. No message at 08:00 means the server is down. `--dry` shows today's |
+| `systemctl --user disable --now organism-heartbeat.timer` | Stop the morning message (same with `organism-immune.timer` for the alerts) |
 | `bot` / `bot logs` / `bot restart` | The Telegram agent-bot service: status, live logs, restart |
 | `bot say hi` | Message yourself on Telegram |
 | `cc` | Claude Code inside tmux: keeps running when you walk away. `cc` again (even over SSH) jumps back in |
+| *(automatic)* | Away from the keyboard 2+ min and Claude finishes or needs your OK? Your phone gets a Telegram message with what it said |
 | `t` | Your persistent tmux session "main" |
 | `theme` / `theme next` | Console colour themes: tokyonight, catppuccin, dracula, gruvbox, nord, matrix |
 | `font` / `font huge` | Console font size: small, medium, big, large, huge, stock |
