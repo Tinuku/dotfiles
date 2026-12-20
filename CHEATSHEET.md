@@ -8,13 +8,13 @@
 |---|---|
 | `organism` | Vital signs: uptime, temps, RAM, disk, agents, the LOQ's Ollama, your other machines, containers, updates |
 | `organism ping` | Send that panel to your Telegram |
-| `organism check` | The immune system, every 5 min by itself: messages your Telegram when something breaks (an agent dies, a container crashes or turns unhealthy, disk over 90%, CPU over 85°C, a reboot is due) two checks in a row, and again when it's fixed. Also notes internet outages. `--dry` shows what's wrong right now, `--test` sends a test |
-| `organism heartbeat` | Every morning at 08:00: "all good" (or what's wrong) plus the last 24 hours: alerts, internet outages, updates, and the homelab check (`~/stacks/bin/lab-check`) if there is one. No message at 08:00 means the server is down. `--dry` shows today's |
+| `organism check` | The immune system, every 5 min by itself: messages your Telegram when something breaks (an agent dies, a container crashes, turns unhealthy or keeps restarting, disk over 90%, CPU over 85°C, a reboot is due) two checks in a row, and again when it's fixed. Also notes internet outages. `--dry` shows what's wrong right now, `--test` sends a test |
+| `organism heartbeat` | Every morning at 08:00: "all good" (or what's wrong, the homelab check's problems included) plus the last 24 hours: alerts, internet outages, updates, and the homelab check (`~/stacks/bin/lab-check`) if there is one. No message at 08:00 means the server is down. `--dry` shows today's |
 | `systemctl --user disable --now organism-heartbeat.timer` | Stop the morning message (same with `organism-immune.timer` for the alerts) |
 | `bot` / `bot logs` / `bot restart` | The Telegram agent-bot service: status, live logs, restart |
 | `bot say hi` | Message yourself on Telegram |
 | `cc` | Claude Code inside tmux: keeps running when you walk away. `cc` again (even over SSH) jumps back in |
-| *(automatic)* | Away from the keyboard 2+ min and Claude finishes or needs your OK? Your phone gets a Telegram message with what it said |
+| *(automatic)* | Away from the keyboard 2+ min and Claude finishes or needs your OK? Your phone gets a Telegram message with what it said. Not for Remote Control sessions: the Claude app already shows you |
 | `t` | Your persistent tmux session "main" |
 | `theme` / `theme next` | Console colour themes: tokyonight, catppuccin, dracula, gruvbox, nord, matrix |
 | `font` / `font huge` | Console font size: small, medium, big, large, huge, stock |
@@ -91,7 +91,7 @@ The bar at the bottom shows your agents, containers and CPU temperature.
 |---|---|
 | `~/dotfiles/` | All of this. A git repo: commit it, push it, reuse it on your other machines |
 | `~/dotfiles/bash/` | Shell setup, one numbered file per topic |
-| `~/dotfiles/local.sh` | This machine only (not in git): `DOT_BLESH=0`, `DOT_SPLASH=0`, `DOT_NERD=1`, `export DOT_PING=0` (no Claude pings) or `export DOT_PING_IDLE=300` (wait 5 min) |
+| `~/dotfiles/local.sh` | This machine only (not in git): `DOT_BLESH=0`, `DOT_SPLASH=0`, `DOT_NERD=1`, `export DOT_PING=0` (no Claude pings) or `export DOT_PING_IDLE=300` (wait 5 min) or `export DOT_PING_REMOTE=1` (pings for Remote Control sessions too) |
 | `~/dotfiles/install.sh` | Re-run any time; `--update` upgrades all tools |
 | `~/.config/dotfiles/devices` | Your other machines (name, address, what to check), shown by `organism` and at login |
 | `~/.local/bin/` | The tools themselves (no sudo was needed) |

@@ -217,10 +217,11 @@ send()  { [[ -x $NOTIFY ]] && timeout 30 "$NOTIFY" "$1" >/dev/null 2>&1; }
 
 # scan: PROB[key]="what is wrong, in words", for everything wrong right now
 declare -A PROB=()
+RS_NOW=""   # restart counters right now, one line each: id, name, state, restarts
 scan() {
-  PROB=()
+  PROB=(); RS_NOW=""
   # agents: enabled user services must run; a timer's last run must have succeeded
-  local d="$HOME/.config/systemd/user" f unit base kind st res
+  local d="$HOME/.config/systemd/user" f unit base kind st res nr
   shopt -s nullglob
   for f in "$d"/*.service "$d"/*.timer; do
     unit=${f##*/} base=${unit%.*} kind=${unit##*.}
@@ -229,6 +230,8 @@ scan() {
     st=$(systemctl --user show "$unit" -p ActiveState --value 2>/dev/null)
     if [[ $kind == service ]]; then
       [[ $st == active ]] || PROB[agent:$base]="agent $base is down ($st)"
+      nr=$(systemctl --user show "$unit" -p NRestarts --value 2>/dev/null)
+      RS_NOW+="agent:$base"$'\t'"$base"$'\t'"$st"$'\t'"${nr:-0}"$'\n'
     else
       [[ $st == active ]] || PROB[agent:$base]="timer $base stopped ($st)"
       res=$(systemctl --user show "$base.service" -p Result --value 2>/dev/null)
@@ -248,6 +251,23 @@ scan() {
                   [[ $code == 0 ]] || PROB[ctr:$name]="container $name crashed (exit code $code)" ;;
     esac
   done < <(timeout 5 docker ps -a --format '{{.Names}}\t{{.State}}\t{{.Status}}' 2>/dev/null)
+
+  # crash loops: something that dies and gets restarted every minute looks "running" at almost
+  # every check, so watch the restart counters over the last half hour instead (check saves them)
+  RS_NOW+=$(timeout 5 docker ps -aq 2>/dev/null | xargs -r timeout 5 docker inspect --format \
+    '{{slice .Id 0 12}}{{"\t"}}{{.Name}}{{"\t"}}{{.State.Status}}{{"\t"}}{{.RestartCount}}' 2>/dev/null | sed 's|\t/|\t|')
+  if [[ -f $SDIR/restarts.log ]]; then
+    local -A first=(); local when id cnt n cutoff=$(($(date +%s) - 1800))
+    while IFS=$'\t' read -r when id cnt; do
+      [[ -n $id && $when -ge $cutoff && -z ${first[$id]:-} ]] && first[$id]=$cnt
+    done <"$SDIR/restarts.log"
+    while IFS=$'\t' read -r id name state cnt; do
+      [[ -n $id && -n ${first[$id]:-} && $state =~ ^(running|restarting|active|activating)$ ]] || continue
+      n=$((cnt - first[$id])); ((n >= 3)) || continue
+      if [[ $id == agent:* ]]; then PROB[$id]="agent $name keeps crashing: it restarted ${n}× in the last half hour"
+      else PROB[ctr:$name]="container $name keeps crashing: it restarted ${n}× in the last half hour"; fi
+    done <<<"$RS_NOW"
+  fi
 
   # body: disk, heat, memory
   local pct t avail
@@ -331,6 +351,12 @@ check() {
     ((sent)) || for k in "${fixed[@]}"; do printf '%s\t0\t1\t%s\n' "$k" "${PM[$k]}"; done
   } >"$sfile.tmp" && mv "$sfile.tmp" "$sfile"
 
+  # restart counters for the crash-loop check: keep about half an hour of them
+  local ts; ts=$(date +%s)
+  { awk -F'\t' -v c=$((ts - 2100)) '$1 >= c' "$SDIR/restarts.log" 2>/dev/null
+    awk -F'\t' -v t="$ts" 'NF >= 4 {print t "\t" $1 "\t" $4}' <<<"$RS_NOW"
+  } >"$SDIR/restarts.log.tmp" && mv "$SDIR/restarts.log.tmp" "$SDIR/restarts.log"
+
   # keep the event log short
   if [[ -f $EVENTS ]] && (($(wc -l <"$EVENTS") > 1000)); then
     tail -n 500 "$EVENTS" >"$EVENTS.tmp" && mv "$EVENTS.tmp" "$EVENTS"
@@ -349,13 +375,26 @@ heartbeat() {
   ram=$(awk '/^MemTotal/ {t=$2} /^MemAvailable/ {a=$2} END {printf "%d", (t - a) * 100 / t}' /proc/meminfo)
   disk=$(df -P / | awk 'NR==2 {gsub("%", "", $5); print $5}')
 
+  # the homelab's own health check, if this machine has one (read-only, about a second)
+  local lc="${ORGANISM_LABCHECK:-$HOME/stacks/bin/lab-check}" out sum="" bad="" nbad=0
+  if [[ -x $lc ]]; then
+    out=$(timeout 120 "$lc" 2>&1)
+    sum=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$out" | grep -E '^[0-9]+ ok, [0-9]+ problem' | tail -1)
+    nbad=$(grep -oE '[0-9]+ problem' <<<"$sum" | grep -oE '[0-9]+'); nbad=${nbad:-0}
+    bad=$(grep -F $'\e[31m' <<<"$out" | sed 's/\x1b\[[0-9;]*m//g; s/^● */✗ /; s/  */ /g' | head -5)
+  fi
+
+  # headline: what is wrong first (ours, then the homelab check's), else all good
   msg="💓 $host · daily heartbeat"$'\n'
   if ((${#PROB[@]})); then
     msg+="⚠️ ${#PROB[@]} problem(s) right now:"$'\n'
     for k in "${!PROB[@]}"; do msg+="• ${PROB[$k]}"$'\n'; done
-  else
-    msg+="✅ all good"$'\n'
   fi
+  if ((nbad)); then
+    msg+="⚠️ homelab check: $sum"$'\n'
+    [[ -n $bad ]] && msg+="$bad"$'\n'
+  fi
+  ((${#PROB[@]} + nbad)) || msg+="✅ all good"$'\n'
   msg+="up $(dur "$up")${t:+ · cpu $((t / 1000))°C} · ram ${ram}% · disk ${disk}%"$'\n'
   m="agents $AG_OK/$AG_ALL ok"
   ((CT_ALL)) && m+=" · containers $CT_OK/$CT_ALL ok"
@@ -365,17 +404,8 @@ heartbeat() {
     m=""; for k in "${DV_SHORT[@]}"; do m+="${m:+, }$(sed -E 's/^● //; s/ · .*//' <<<"$k")"; done
     msg+="devices: $m"$'\n'
   fi
-  # the homelab's own health check, if this machine has one (read-only, about a second)
-  local lc="${ORGANISM_LABCHECK:-$HOME/stacks/bin/lab-check}" out sum
-  if [[ -x $lc ]]; then
-    out=$(timeout 120 "$lc" 2>&1)
-    sum=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$out" | grep -E '^[0-9]+ ok, [0-9]+ problem' | tail -1)
-    if [[ -n $sum ]]; then
-      msg+="homelab check: $sum"$'\n'
-      m=$(grep -F $'\e[31m' <<<"$out" | sed 's/\x1b\[[0-9;]*m//g; s/^● */✗ /; s/  */ /g' | head -5)
-      [[ -n $m ]] && msg+="$m"$'\n'
-    fi
-  fi
+  # a clean homelab check is one quiet line; a failing one is already in the headline
+  [[ -n $sum ]] && ((nbad == 0)) && msg+="homelab check: $sum"$'\n'
 
   # the last 24 hours: alerts, recoveries, internet outages, updates, reboots
   cut=$(date -d '24 hours ago' '+%F %H:%M')

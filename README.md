@@ -22,7 +22,8 @@ git clone <this repo> ~/dotfiles && ~/dotfiles/install.sh
   Also in the tmux status bar and the login splash. `organism ping` sends it to Telegram.
 - **An immune system:** `organism check` runs every 5 minutes (a systemd user timer) and messages
   you on Telegram when something breaks or recovers: an agent dies, a container crashes or turns
-  unhealthy, the disk fills up, the CPU overheats, a reboot is due. A problem must show up twice in
+  unhealthy, something crash-loops (restarts 3+ times in half an hour, which looks "running" at
+  any single glance), the disk fills up, the CPU overheats, a reboot is due. A problem must show up twice in
   a row before it alerts, and each change is sent once, so it stays quiet until something happens.
   It also notes internet outages.
 - **A heartbeat:** every morning at 08:00, one short message: all good (or what's wrong) and the
@@ -33,7 +34,8 @@ git clone <this repo> ~/dotfiles && ~/dotfiles/install.sh
   JetBrains Mono Nerd Font, 24-bit colour, emoji, images.
 - **`cc`:** Claude Code in a tmux session that survives disconnects. When Claude finishes or needs
   your OK while you've been away from the keyboard for 2+ minutes, your phone gets a Telegram
-  message with what it said (Claude Code hooks, `claude/notify-hook.sh`).
+  message with what it said (Claude Code hooks, `claude/notify-hook.sh`). Remote Control sessions
+  (driven from the Claude app) don't ping: the app shows you already.
 
 The Telegram parts need an executable `~/agent/notify.py "text"` that messages you (mine is a small
 bot); without it the installer skips them.

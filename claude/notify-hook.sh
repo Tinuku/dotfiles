@@ -5,6 +5,7 @@
 # timers and agents) are ignored. Registered in ~/.claude/settings.json by install.sh.
 #   DOT_PING=0         switch it off          DOT_PING_IDLE=300  wait longer before pinging
 #   DOT_PING_DRY=1     print instead of sending (for testing)
+#   DOT_PING_REMOTE=1  ping for Remote Control sessions too (off: you're in the Claude app already)
 set -uo pipefail
 input=$(cat)
 NOTIFY="${ORGANISM_NOTIFY:-$HOME/agent/notify.py}"
@@ -14,6 +15,13 @@ NOTIFY="${ORGANISM_NOTIFY:-$HOME/agent/notify.py}"
 j() { jq -r "$1 // empty" <<<"$input" 2>/dev/null; }
 event=$(j '.hook_event_name')
 [[ $(j '.stop_hook_active') == true ]] && exit 0
+
+# Remote Control (claude remote-control, driven from the Claude app or claude.ai): the
+# keyboard here looks idle because you're typing on your phone, and the app shows every
+# reply and notifies you itself, so a Telegram ping would only repeat it.
+if [[ ${CLAUDE_CODE_ENVIRONMENT_KIND:-} == bridge || -n ${CLAUDE_CODE_BRIDGE_CHILD_CLI_ENTRYPOINT:-} ]]; then
+  [[ ${DOT_PING_REMOTE:-0} == 1 ]] || exit 0
+fi
 
 # The terminal Claude is drawn on. None means a headless run: stay quiet.
 pid=${CLAUDE_PID:-}
